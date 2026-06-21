@@ -1,0 +1,279 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Marco de campaña — el hotelero fija los límites aquí.
+// Nada se ejecuta sin un marco en estado 'activo'.
+model CampaignFramework {
+  id      String @id @default(uuid())
+  hotelId String
+  nombre  String
+
+  // El consultor que lo crea / el hotelero que lo aprueba
+  creadoPor   String?
+  aprobadoPor String?
+  aprobadoEn  DateTime?
+
+  estado FrameworkEstado @default(borrador)
+
+  // Objetivo estratégico
+  objetivo         ObjetivoCampana
+  metricaExito     MetricaExito    @default(cpa)
+
+  // Presupuesto
+  presupuestoTotal        Float
+  presupuestoMinimoDiario Float?
+  presupuestoMaximoDiario Float?
+  moneda                  String  @default("ARS")
+
+  // Fechas de campaña
+  fechaInicio DateTime?
+  fechaFin    DateTime?
+
+  // Configuración de autonomía del optimizador
+  redistribucionMaxPct    Float @default(20)  // Cat.2: máx % redistribución
+  ajusteBidMinPct         Float @default(-15)
+  ajusteBidMaxPct         Float @default(15)
+  umbralPausaGasto        Float?               // gasto sin conv. que dispara pausa Cat.1
+  ventanaReversionHoras   Int   @default(4)    // ventana Cat.2
+
+  // Contenido
+  beneficioReservaDirecta String?
+  restriccionesCreativas  String?
+  notas                   String?
+
+  // Relaciones
+  audiences CampaignAudience[]
+  campaigns Campaign[]
+  decisions Decision[]
+
+  creadoEn    DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+
+  @@index([hotelId])
+  @@index([estado])
+}
+
+model CampaignAudience {
+  id          String            @id @default(uuid())
+  frameworkId String
+  framework   CampaignFramework @relation(fields: [frameworkId], references: [id], onDelete: Cascade)
+
+  tipo        TipoAudiencia
+  nombre      String
+  descripcion String?
+  criterios   Json?
+
+  creadoEn DateTime @default(now())
+}
+
+// ─── Campaña activa en una plataforma específica
+model Campaign {
+  id          String            @id @default(uuid())
+  frameworkId String
+  framework   CampaignFramework @relation(fields: [frameworkId], references: [id])
+  hotelId     String
+
+  nombre              String
+  plataforma          String    // "meta" | "google"
+  plataformaCampaignId String?  // ID externo Meta/Google
+  plataformaBudgetId   String?  // resource name del budget en Google
+
+  estado              CampaignEstado @default(borrador)
+  presupuestoDiarioActual Float?
+
+  // Métricas sincronizadas
+  gastoActual  Float?
+  roas         Float?
+  impresiones  Int?
+  clics        Int?
+  conversiones Int?
+  ultimaSync   DateTime?
+
+  variants  AdVariant[]
+  decisions Decision[]
+
+  fechaActivacion   DateTime?
+  fechaFinalizacion DateTime?
+
+  creadoEn      DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+
+  @@index([frameworkId])
+  @@index([hotelId])
+  @@index([plataformaCampaignId])
+}
+
+// ─── Variante de creativo — generada por IA, siempre requiere aprobación humana (Cat.3)
+model AdVariant {
+  id         String   @id @default(uuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  hotelId    String
+  plataforma String
+
+  // Contenido generado por IA
+  contenido Json
+
+  // Estado del ciclo de vida
+  estado     String   @default("pendiente_aprobacion")
+  // valores: pendiente_aprobacion | aprobada | rechazada | publicada | pausada | escalado_humano
+
+  aprobadaPor String?
+  aprobadaEn  DateTime?
+  publicadaEn DateTime?
+
+  // Resultado del filtro de veracidad
+  veracidad Json?  // { copy, riesgos, intentos, aptoParaRevision, escaladoAHumano? }
+
+  // ID externo una vez publicado en la plataforma
+  externalId String?
+
+  // Performance
+  gastoActual  Float?
+  impresiones  Int?
+  clics        Int?
+  conversiones Float?
+
+  creadoEn      DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+
+  @@index([campaignId])
+  @@index([hotelId])
+  @@index([estado])
+}
+
+// ─── Registro de auditoría — TODA decisión del sistema, sin excepción
+model Decision {
+  id          String             @id @default(uuid())
+  hotelId     String
+  frameworkId String?
+  framework   CampaignFramework? @relation(fields: [frameworkId], references: [id])
+  campaignId  String?
+  campaign    Campaign?          @relation(fields: [campaignId], references: [id])
+
+  categoria DecisionCategoria
+
+  accion           String
+  descripcion      String
+  datosMotivadores Json?
+
+  ejecutadaPor String   @default("sistema")
+  aprobadaPor  String?
+  estado       DecisionEstado @default(ejecutada)
+
+  // Cat.2 — ventana de reversión
+  ventanaReversionHasta DateTime?
+  revertidaEn           DateTime?
+  revertidaPor          String?
+
+  // Cat.3 — aprobación pendiente
+  pendienteDesde DateTime?
+  aprobadaEn     DateTime?
+
+  creadaEn DateTime @default(now())
+
+  @@index([hotelId])
+  @@index([frameworkId])
+  @@index([categoria])
+  @@index([estado])
+  @@index([creadaEn])
+}
+
+// ─── Perfil de identidad del hotel (cacheado desde el Cuaderno de Identidad)
+model IdentityProfile {
+  id        String @id @default(uuid())
+  hotelId   String @unique
+  hotelName String
+
+  nucleo             String
+  diferencialReal    String
+  promesaMarca       String
+  huespedIdeal       String
+  hechosVerificados  String[]
+  palabrasProhibidas String[]
+  palabrasQueUsa     String[]
+
+  fuenteGasHotelCode String?
+  ultimaSync         DateTime?
+
+  creadoEn      DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+}
+
+// ─── Tokens OAuth de plataformas publicitarias
+model PlatformToken {
+  id         String @id @default(uuid())
+  hotelId    String
+  plataforma String // "meta" | "google"
+
+  accessToken  String
+  refreshToken String?
+  expiresAt    DateTime?
+
+  accountId   String?
+  accountName String?
+  activo      Boolean @default(true)
+
+  creadoEn      DateTime @default(now())
+  actualizadoEn DateTime @updatedAt
+
+  @@unique([hotelId, plataforma], name: "hotelId_plataforma")
+  @@index([hotelId])
+}
+
+// ─── Enums
+
+enum FrameworkEstado {
+  borrador
+  activo
+  pausado
+  archivado
+}
+
+enum ObjetivoCampana {
+  awareness
+  consideracion
+  conversion
+  remarketing
+  reduccion_ota
+}
+
+enum MetricaExito {
+  roas
+  cpa
+  costo_por_lead
+  reservas_directas_pct
+}
+
+enum TipoAudiencia {
+  fria
+  tibia
+  caliente
+}
+
+enum CampaignEstado {
+  borrador
+  activa
+  pausada
+  finalizada
+}
+
+enum DecisionCategoria {
+  cat1
+  cat2
+  cat3
+}
+
+enum DecisionEstado {
+  ejecutada
+  pendiente_aprobacion
+  aprobada
+  revertida
+  rechazada
+}
